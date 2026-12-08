@@ -129,6 +129,28 @@ class _OfflineCardDemoPageState extends State<OfflineCardDemoPage> {
     }
   }
 
+  Future<void> _armRead() async {
+    setState(() => _busy = true);
+    try {
+      await widget.api.request('/offline-card/read', method: 'POST', body: {});
+      await _fetchStatus();
+      if (mounted) {
+        success(
+          context,
+          'Đã bật chế độ đọc thẻ! Hãy chạm thẻ vào ESP32 để xem dữ liệu lưu trong thẻ.',
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Lỗi: $e'), backgroundColor: Colors.red),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   Future<void> _cancelPending() async {
     await widget.api.request('/offline-card/cancel', method: 'POST', body: {});
     await _fetchStatus();
@@ -184,6 +206,8 @@ class _OfflineCardDemoPageState extends State<OfflineCardDemoPage> {
                     child: Text(
                       pending['action'] == 'WRITE'
                           ? 'ĐANG CHỜ CHẠM THẺ ĐỂ GHI: ${pending['name']} (${pending['studentCode']}) — ${pointText(pending['amount'])}'
+                          : pending['action'] == 'READ'
+                          ? 'ĐANG CHỜ CHẠM THẺ ĐỂ ĐỌC DỮ LIỆU TRONG THẺ (Chỉ đọc chip MIFARE 1K)'
                           : 'ĐANG CHỜ CHẠM THẺ ĐỂ THANH TOÁN OFFLINE: Trừ ${pointText(pending['amount'])} trực tiếp trên thẻ',
                       style: const TextStyle(
                         fontWeight: FontWeight.w700,
@@ -251,7 +275,11 @@ class _OfflineCardDemoPageState extends State<OfflineCardDemoPage> {
                           )
                           .toList(),
                     ),
-                    const SizedBox(height: 16),
+                    const Text(
+                      'Lưu ý: Tên sinh viên có thể giống nhau, nhưng MSSV và UID thẻ phải khác nhau khi ghi.',
+                      style: TextStyle(color: Color(0xff64748b), fontSize: 12),
+                    ),
+                    const SizedBox(height: 12),
                     FilledButton.icon(
                       onPressed: _busy ? null : _armWrite,
                       icon: const Icon(Icons.edit_note),
@@ -327,18 +355,36 @@ class _OfflineCardDemoPageState extends State<OfflineCardDemoPage> {
           ),
           const SizedBox(height: 20),
           Surface(
-            title: '3. Kết quả quẹt thẻ gần nhất (Chạm thẻ bất kỳ lúc nào để đọc)',
-            child: latest == null
-                ? const Padding(
-                    padding: EdgeInsets.symmetric(vertical: 16),
+            title: '3. Đọc dữ liệu đang lưu trong thẻ (Chỉ đọc trong thẻ)',
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Wrap(
+                  spacing: 12,
+                  runSpacing: 12,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    FilledButton.tonalIcon(
+                      onPressed: _busy ? null : _armRead,
+                      icon: const Icon(Icons.nfc),
+                      label: const Text('Đọc thẻ (Chỉ đọc dữ liệu trong thẻ)'),
+                    ),
+                    const Text(
+                      'Chỉ đọc trực tiếp các block lưu trên chip thẻ MIFARE 1K (UID, Block 4, Block 5-6, Block 8), không lấy từ máy chủ.',
+                      style: TextStyle(color: Color(0xff64748b), fontSize: 13),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 16),
+                if (latest == null)
+                  const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 8),
                     child: Text(
-                      'Chưa có lượt chạm thẻ nào trong phiên này. Hãy chạm thẻ MIFARE 1K vào đầu đọc ESP32.',
+                      'Chưa có lượt chạm thẻ nào trong phiên này. Hãy bấm "Đọc thẻ" rồi chạm thẻ MIFARE 1K vào đầu đọc ESP32.',
                       style: TextStyle(color: Color(0xff64748b)),
                     ),
                   )
-                : Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
+                else ...[
                       Container(
                         padding: const EdgeInsets.all(14),
                         decoration: BoxDecoration(
@@ -391,13 +437,13 @@ class _OfflineCardDemoPageState extends State<OfflineCardDemoPage> {
                         children: [
                           _infoTile('UID thẻ', latest['uid']?.toString() ?? '—'),
                           _infoTile(
-                            'Tên trên thẻ',
+                            'Block 5-6 • Tên trên thẻ',
                             (latest['name']?.toString().isNotEmpty ?? false)
                                 ? latest['name'].toString()
                                 : '—',
                           ),
                           _infoTile(
-                            'MSSV trên thẻ',
+                            'Block 8 • MSSV trên thẻ',
                             (latest['studentCode']?.toString().isNotEmpty ??
                                     false)
                                 ? latest['studentCode'].toString()
@@ -408,14 +454,15 @@ class _OfflineCardDemoPageState extends State<OfflineCardDemoPage> {
                             pointText(latest['balanceBefore']),
                           ),
                           _infoTile(
-                            'Số dư hiện tại trên thẻ',
+                            'Block 4 • Point trong thẻ',
                             pointText(latest['balanceAfter']),
                             highlight: true,
                           ),
                         ],
                       ),
                     ],
-                  ),
+                  ],
+            ),
           ),
           const SizedBox(height: 20),
           Surface(

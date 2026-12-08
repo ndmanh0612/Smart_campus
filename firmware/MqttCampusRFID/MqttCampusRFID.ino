@@ -40,6 +40,7 @@ OfflineAction pendingOfflineAction = OFFLINE_READ;
 String pendingTxId = "";
 String pendingName = "";
 String pendingStudentCode = "";
+String pendingLockedUid = "";
 int32_t pendingAmount = 0;
 unsigned long pendingOfflineExpiresAt = 0;
 
@@ -98,6 +99,7 @@ void handleOfflineMqttCmd(const String& cmd) {
     pendingTxId = "";
     pendingName = "";
     pendingStudentCode = "";
+    pendingLockedUid = "";
     pendingAmount = 0;
     return;
   }
@@ -108,11 +110,19 @@ void handleOfflineMqttCmd(const String& cmd) {
     int p2 = cmd.indexOf('|', p1 + 1);
     int p3 = p2 >= 0 ? cmd.indexOf('|', p2 + 1) : -1;
     int p4 = p3 >= 0 ? cmd.indexOf('|', p3 + 1) : -1;
+    int p5 = p4 >= 0 ? cmd.indexOf('|', p4 + 1) : -1;
     if (p2 < 0 || p3 < 0 || p4 < 0) return;
     pendingTxId = cmd.substring(p1 + 1, p2);
     pendingName = cmd.substring(p2 + 1, p3);
     pendingStudentCode = cmd.substring(p3 + 1, p4);
-    pendingAmount = cmd.substring(p4 + 1).toInt();
+    if (p5 >= 0) {
+      pendingAmount = cmd.substring(p4 + 1, p5).toInt();
+      pendingLockedUid = cmd.substring(p5 + 1);
+      pendingLockedUid.trim();
+    } else {
+      pendingAmount = cmd.substring(p4 + 1).toInt();
+      pendingLockedUid = "";
+    }
     if (pendingAmount < 0) pendingAmount = 0;
     pendingOfflineAction = OFFLINE_WRITE;
     pendingOfflineExpiresAt = millis() + 45000UL;
@@ -123,6 +133,10 @@ void handleOfflineMqttCmd(const String& cmd) {
     pendingAmount = cmd.substring(p2 + 1).toInt();
     if (pendingAmount <= 0) return;
     pendingOfflineAction = OFFLINE_PAY;
+    pendingOfflineExpiresAt = millis() + 45000UL;
+  } else if (verb == "READ") {
+    pendingTxId = cmd.substring(p1 + 1);
+    pendingOfflineAction = OFFLINE_READ;
     pendingOfflineExpiresAt = millis() + 45000UL;
   }
 }
@@ -205,11 +219,13 @@ void processOfflineCard() {
   String txId = pendingTxId;
   String reqName = pendingName;
   String reqCode = pendingStudentCode;
+  String lockedUid = pendingLockedUid;
   int32_t reqAmount = pendingAmount;
 
   // One-shot reset so card never gets charged/overwritten twice accidentally
   pendingOfflineAction = OFFLINE_READ;
   pendingTxId = "";
+  pendingLockedUid = "";
 
   const char* actionStr = action == OFFLINE_WRITE ? "WRITE" : (action == OFFLINE_PAY ? "PAY" : "READ");
   char uidHex[24] = {0};
@@ -222,7 +238,37 @@ void processOfflineCard() {
   }
 
   if (action == OFFLINE_WRITE) {
-    MFRC522::StatusCode st = campusReader.PCD_Authenticate(MFRC522::PICC_CMD_MF_AUTH_KEY_A, OFFLINE_BALANCE_BLOCK, &offlineKey, &campusReader.uid);
+    if (lockedUid.length() > 0 && !lockedUid.equalsIgnoreCase(uidHex)) {
+      char err[96];
+      snprintf(err, sizeof(err), "MSSV %s da thuoc ve the UID %s! Khong the ghi len the nay.", reqCode.c_str(), lockedUid.c_str());
+      buildOfflineResult(txId.c_str(), "WRITE", false, uidHex, "", reqCode.c_str(), 0, 0, reqAmount, err);
+      return;
+    }
+
+    MFRC522::StatusCode st = campusReader.PCD_Authenticate(MFRC522::PICC_CMD_MF_AUTH_KEY_A, OFFLINE_MSSV_BLOCK, &offlineKey, &campusReader.uid);
+    if (st != MFRC522::STATUS_OK) {
+      char err[88];
+      snprintf(err, sizeof(err), "Xac thuc Sector 2 that bai (%s)", campusReader.GetStatusCodeName(st));
+      buildOfflineResult(txId.c_str(), "WRITE", false, uidHex, "", "", 0, 0, reqAmount, err);
+      return;
+    }
+    char existingCode[17] = {0};
+    if (readBlockText(OFFLINE_MSSV_BLOCK, existingCode, 16)) {
+      String existingStr = String(existingCode);
+      existingStr.trim();
+      if (existingStr.length() > 0 && !existingStr.equalsIgnoreCase(reqCode)) {
+        char err[96];
+        snprintf(err, sizeof(err), "The UID %s da co MSSV %s! Hay dung the khac.", uidHex, existingStr.c_str());
+        buildOfflineResult(txId.c_str(), "WRITE", false, uidHex, "", existingStr.c_str(), 0, 0, reqAmount, err);
+        return;
+      }
+    }
+    if (!writeBlockText(OFFLINE_MSSV_BLOCK, reqCode.c_str(), 0)) {
+      buildOfflineResult(txId.c_str(), "WRITE", false, uidHex, reqName.c_str(), "", 0, 0, reqAmount, "Ghi MSSV vao Sector 2 that bai");
+      return;
+    }
+
+    st = campusReader.PCD_Authenticate(MFRC522::PICC_CMD_MF_AUTH_KEY_A, OFFLINE_BALANCE_BLOCK, &offlineKey, &campusReader.uid);
     if (st != MFRC522::STATUS_OK) {
       char err[88];
       snprintf(err, sizeof(err), "Xac thuc Sector 1 that bai (%s)", campusReader.GetStatusCodeName(st));
@@ -241,11 +287,6 @@ void processOfflineCard() {
     if (!writeBlockText(OFFLINE_NAME_BLOCK_1, reqName.c_str(), 0) ||
         !writeBlockText(OFFLINE_NAME_BLOCK_2, reqName.c_str(), 16)) {
       buildOfflineResult(txId.c_str(), "WRITE", false, uidHex, "", "", 0, verified, reqAmount, "Ghi ten sinh vien vao the that bai");
-      return;
-    }
-    st = campusReader.PCD_Authenticate(MFRC522::PICC_CMD_MF_AUTH_KEY_A, OFFLINE_MSSV_BLOCK, &offlineKey, &campusReader.uid);
-    if (st != MFRC522::STATUS_OK || !writeBlockText(OFFLINE_MSSV_BLOCK, reqCode.c_str(), 0)) {
-      buildOfflineResult(txId.c_str(), "WRITE", false, uidHex, reqName.c_str(), "", 0, verified, reqAmount, "Ghi MSSV vao Sector 2 that bai");
       return;
     }
     char nameOut[34] = {0}, codeOut[18] = {0};

@@ -35,12 +35,19 @@ type OfflineCardResult = {
 };
 type OfflinePendingCmd = {
     txId: string;
-    action: 'WRITE' | 'PAY';
+    action: 'READ' | 'WRITE' | 'PAY';
     name?: string;
     studentCode?: string;
     amount: number;
     armedAt: string;
     expiresAt: string;
+};
+type OfflineCardRegistryEntry = {
+    uid: string;
+    studentCode: string;
+    name: string;
+    balance: number;
+    updatedAt: string;
 };
 const parkingRoles = ['ADMIN', 'PARKING_STAFF'], canteenRoles = ['ADMIN', 'CANTEEN_STAFF'], lecturerRoles = ['ADMIN', 'LECTURER'];
 const offlineDemoRoles = ['ADMIN', 'PARKING_STAFF', 'CANTEEN_STAFF', 'LECTURER'];
@@ -48,6 +55,25 @@ let latestTappedCard: { uid: string; tappedAt: string; deviceId?: string } | nul
 let offlineCardLatest: OfflineCardResult | null = null;
 const offlineCardHistory: OfflineCardResult[] = [];
 let offlinePendingCmd: OfflinePendingCmd | null = null;
+const offlineRegistryFile = resolve(import.meta.dirname, '../../.work/offline-cards.json');
+const offlineCardRegistry = new Map<string, OfflineCardRegistryEntry>();
+try {
+    if (existsSync(offlineRegistryFile)) {
+        const parsed = JSON.parse(readFileSync(offlineRegistryFile, 'utf8'));
+        if (Array.isArray(parsed)) {
+            for (const row of parsed) {
+                if (row?.uid && row?.studentCode) {
+                    offlineCardRegistry.set(String(row.uid).toUpperCase(), row);
+                }
+            }
+        }
+    }
+} catch {}
+function saveOfflineCardRegistry() {
+    try {
+        writeFileSync(offlineRegistryFile, JSON.stringify(Array.from(offlineCardRegistry.values()), null, 2), 'utf8');
+    } catch {}
+}
 export function createCampusApp(pool: Pool, cfg: CampusConfig) {
     const app = express();
     app.disable('x-powered-by');
@@ -207,6 +233,16 @@ export function createCampusApp(pool: Pool, cfg: CampusConfig) {
         offlineCardHistory.unshift(result);
         if (offlineCardHistory.length > 30)
             offlineCardHistory.length = 30;
+        if (result.ok && result.uid && (action === 'WRITE' || action === 'PAY') && result.studentCode) {
+            offlineCardRegistry.set(result.uid, {
+                uid: result.uid,
+                studentCode: result.studentCode,
+                name: result.name,
+                balance: result.balanceAfter,
+                updatedAt: result.receivedAt,
+            });
+            saveOfflineCardRegistry();
+        }
         if (offlinePendingCmd && (action !== 'READ' || (result.txId && result.txId === offlinePendingCmd.txId))) {
             offlinePendingCmd = null;
         }
@@ -808,8 +844,15 @@ function registerAdmin(read: Read, write: Write, cfg: CampusConfig) {
         const name = str(b.name, 31, 1).replace(/\|/g, ' ').trim();
         const studentCode = str(b.studentCode, 15, 1).replace(/\|/g, ' ').trim();
         const pts = integer(b.points, 0, 2000000000);
+        let lockedUid = '';
+        for (const entry of offlineCardRegistry.values()) {
+            if (entry.studentCode.toLowerCase() === studentCode.toLowerCase()) {
+                lockedUid = entry.uid;
+                break;
+            }
+        }
         const txId = randomUUID().replace(/-/g, '').slice(0, 12);
-        const sent = publishOfflineCardCommand(`WRITE|${txId}|${name}|${studentCode}|${pts}`);
+        const sent = publishOfflineCardCommand(`WRITE|${txId}|${name}|${studentCode}|${pts}|${lockedUid}`);
         if (!sent)
             reject(503, 'MQTT_OFFLINE', 'MQTT Bridge chưa kết nối tới thiết bị ESP32.');
         const now = Date.now();
@@ -819,6 +862,21 @@ function registerAdmin(read: Read, write: Write, cfg: CampusConfig) {
             name,
             studentCode,
             amount: pts,
+            armedAt: new Date(now).toISOString(),
+            expiresAt: new Date(now + 45000).toISOString(),
+        };
+        return { armed: true, pendingCmd: offlinePendingCmd };
+    });
+    write('/offline-card/read', offlineDemoRoles, async () => {
+        const txId = randomUUID().replace(/-/g, '').slice(0, 12);
+        const sent = publishOfflineCardCommand(`READ|${txId}`);
+        if (!sent)
+            reject(503, 'MQTT_OFFLINE', 'MQTT Bridge chưa kết nối tới thiết bị ESP32.');
+        const now = Date.now();
+        offlinePendingCmd = {
+            txId,
+            action: 'READ',
+            amount: 0,
             armedAt: new Date(now).toISOString(),
             expiresAt: new Date(now + 45000).toISOString(),
         };
