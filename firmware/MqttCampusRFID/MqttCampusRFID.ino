@@ -68,10 +68,13 @@ void formatUidHex(const uint8_t* uid, size_t size, char* out, size_t outSize) {
   out[pos] = '\0';
 }
 
-void publishOfflineResult(const char* txId, const char* action, bool ok, const char* uid,
-                          const char* name, const char* studentCode,
-                          int32_t balanceBefore, int32_t balanceAfter, int32_t amount,
-                          const char* message) {
+char offlineResultJson[420] = {0};
+bool hasOfflineResult = false;
+
+void buildOfflineResult(const char* txId, const char* action, bool ok, const char* uid,
+                        const char* name, const char* studentCode,
+                        int32_t balanceBefore, int32_t balanceAfter, int32_t amount,
+                        const char* message) {
   char safeName[40];
   char safeCode[24];
   char safeMsg[96];
@@ -81,13 +84,11 @@ void publishOfflineResult(const char* txId, const char* action, bool ok, const c
   sanitizeJsonText(message, safeMsg, sizeof(safeMsg));
   sanitizeJsonText(txId, safeTx, sizeof(safeTx));
 
-  char json[420];
-  snprintf(json, sizeof(json),
+  snprintf(offlineResultJson, sizeof(offlineResultJson),
     "{\"txId\":\"%s\",\"action\":\"%s\",\"ok\":%s,\"uid\":\"%s\",\"name\":\"%s\",\"studentCode\":\"%s\",\"balanceBefore\":%ld,\"balanceAfter\":%ld,\"amount\":%ld,\"message\":\"%s\"}",
     safeTx, action, ok ? "true" : "false", uid, safeName, safeCode,
     (long)balanceBefore, (long)balanceAfter, (long)amount, safeMsg);
-  publishCampusMqtt("/offline-result", json);
-  Serial.printf("OFFLINE_RESULT: %s\n", json);
+  hasOfflineResult = true;
 }
 
 void handleOfflineMqttCmd(const String& cmd) {
@@ -196,6 +197,7 @@ bool readOfflineProfile(char* nameOut, size_t nameSize, char* codeOut, size_t co
 }
 
 void processOfflineCard() {
+  hasOfflineResult = false;
   if (pendingOfflineAction != OFFLINE_READ && (long)(millis() - pendingOfflineExpiresAt) > 0) {
     pendingOfflineAction = OFFLINE_READ;
   }
@@ -215,83 +217,100 @@ void processOfflineCard() {
 
   MFRC522::PICC_Type piccType = campusReader.PICC_GetType(campusReader.uid.sak);
   if (piccType != MFRC522::PICC_TYPE_MIFARE_1K) {
-    publishOfflineResult(txId.c_str(), actionStr, false, uidHex, "", "", 0, 0, reqAmount, "The khong phai MIFARE Classic 1K");
+    buildOfflineResult(txId.c_str(), actionStr, false, uidHex, "", "", 0, 0, reqAmount, "The khong phai MIFARE Classic 1K");
     return;
   }
 
   if (action == OFFLINE_WRITE) {
-    if (campusReader.PCD_Authenticate(MFRC522::PICC_CMD_MF_AUTH_KEY_A, OFFLINE_BALANCE_BLOCK, &offlineKey, &campusReader.uid) != MFRC522::STATUS_OK) {
-      publishOfflineResult(txId.c_str(), "WRITE", false, uidHex, "", "", 0, 0, reqAmount, "Xac thuc Sector 1 that bai (can Key A mac dinh)");
+    MFRC522::StatusCode st = campusReader.PCD_Authenticate(MFRC522::PICC_CMD_MF_AUTH_KEY_A, OFFLINE_BALANCE_BLOCK, &offlineKey, &campusReader.uid);
+    if (st != MFRC522::STATUS_OK) {
+      char err[88];
+      snprintf(err, sizeof(err), "Xac thuc Sector 1 that bai (%s)", campusReader.GetStatusCodeName(st));
+      buildOfflineResult(txId.c_str(), "WRITE", false, uidHex, "", "", 0, 0, reqAmount, err);
       return;
     }
     if (campusReader.MIFARE_SetValue(OFFLINE_BALANCE_BLOCK, reqAmount) != MFRC522::STATUS_OK) {
-      publishOfflineResult(txId.c_str(), "WRITE", false, uidHex, "", "", 0, 0, reqAmount, "Ghi so point vao Value Block that bai");
+      buildOfflineResult(txId.c_str(), "WRITE", false, uidHex, "", "", 0, 0, reqAmount, "Ghi so point vao Value Block that bai");
       return;
     }
     int32_t verified = 0;
     if (!readOfflineBalance(verified) || verified != reqAmount) {
-      publishOfflineResult(txId.c_str(), "WRITE", false, uidHex, "", "", 0, 0, reqAmount, "Chua xac nhan duoc so du sau khi ghi");
+      buildOfflineResult(txId.c_str(), "WRITE", false, uidHex, "", "", 0, 0, reqAmount, "Chua xac nhan duoc so du sau khi ghi");
       return;
     }
     if (!writeBlockText(OFFLINE_NAME_BLOCK_1, reqName.c_str(), 0) ||
         !writeBlockText(OFFLINE_NAME_BLOCK_2, reqName.c_str(), 16)) {
-      publishOfflineResult(txId.c_str(), "WRITE", false, uidHex, "", "", 0, verified, reqAmount, "Ghi ten sinh vien vao the that bai");
+      buildOfflineResult(txId.c_str(), "WRITE", false, uidHex, "", "", 0, verified, reqAmount, "Ghi ten sinh vien vao the that bai");
       return;
     }
-    if (campusReader.PCD_Authenticate(MFRC522::PICC_CMD_MF_AUTH_KEY_A, OFFLINE_MSSV_BLOCK, &offlineKey, &campusReader.uid) != MFRC522::STATUS_OK ||
-        !writeBlockText(OFFLINE_MSSV_BLOCK, reqCode.c_str(), 0)) {
-      publishOfflineResult(txId.c_str(), "WRITE", false, uidHex, reqName.c_str(), "", 0, verified, reqAmount, "Ghi MSSV vao Sector 2 that bai");
+    st = campusReader.PCD_Authenticate(MFRC522::PICC_CMD_MF_AUTH_KEY_A, OFFLINE_MSSV_BLOCK, &offlineKey, &campusReader.uid);
+    if (st != MFRC522::STATUS_OK || !writeBlockText(OFFLINE_MSSV_BLOCK, reqCode.c_str(), 0)) {
+      buildOfflineResult(txId.c_str(), "WRITE", false, uidHex, reqName.c_str(), "", 0, verified, reqAmount, "Ghi MSSV vao Sector 2 that bai");
       return;
     }
     char nameOut[34] = {0}, codeOut[18] = {0};
     readOfflineProfile(nameOut, sizeof(nameOut), codeOut, sizeof(codeOut));
-    publishOfflineResult(txId.c_str(), "WRITE", true, uidHex, nameOut, codeOut, 0, verified, reqAmount, "Ghi thong tin va point vao the thanh cong");
+    buildOfflineResult(txId.c_str(), "WRITE", true, uidHex, nameOut, codeOut, 0, verified, reqAmount, "Ghi thong tin va point vao the thanh cong");
     return;
   }
 
-  // READ or PAY: read profile and current balance first
+  // READ or PAY: read Sector 2 (MSSV) first, then Sector 1 (Name + Balance + Decrement)
   char nameOut[34] = {0}, codeOut[18] = {0};
-  readOfflineProfile(nameOut, sizeof(nameOut), codeOut, sizeof(codeOut));
+  if (campusReader.PCD_Authenticate(MFRC522::PICC_CMD_MF_AUTH_KEY_A, OFFLINE_MSSV_BLOCK, &offlineKey, &campusReader.uid) == MFRC522::STATUS_OK) {
+    char c1[17] = {0};
+    if (readBlockText(OFFLINE_MSSV_BLOCK, c1, 16)) {
+      snprintf(codeOut, sizeof(codeOut), "%.*s", 16, c1);
+    }
+  }
 
-  if (campusReader.PCD_Authenticate(MFRC522::PICC_CMD_MF_AUTH_KEY_A, OFFLINE_BALANCE_BLOCK, &offlineKey, &campusReader.uid) != MFRC522::STATUS_OK) {
-    publishOfflineResult(txId.c_str(), actionStr, false, uidHex, nameOut, codeOut, 0, 0, reqAmount, "Xac thuc Sector 1 that bai");
+  MFRC522::StatusCode st = campusReader.PCD_Authenticate(MFRC522::PICC_CMD_MF_AUTH_KEY_A, OFFLINE_BALANCE_BLOCK, &offlineKey, &campusReader.uid);
+  if (st != MFRC522::STATUS_OK) {
+    char err[88];
+    snprintf(err, sizeof(err), "Xac thuc Sector 1 that bai (%s)", campusReader.GetStatusCodeName(st));
+    buildOfflineResult(txId.c_str(), actionStr, false, uidHex, nameOut, codeOut, 0, 0, reqAmount, err);
     return;
+  }
+
+  char b1[17] = {0}, b2[17] = {0};
+  if (readBlockText(OFFLINE_NAME_BLOCK_1, b1, 16)) {
+    readBlockText(OFFLINE_NAME_BLOCK_2, b2, 16);
+    snprintf(nameOut, sizeof(nameOut), "%.*s%.*s", 16, b1, 16, b2);
   }
 
   int32_t before = 0;
   if (!readOfflineBalance(before)) {
-    publishOfflineResult(txId.c_str(), actionStr, false, uidHex, nameOut, codeOut, 0, 0, reqAmount, "The chua duoc khoi tao du lieu offline");
+    buildOfflineResult(txId.c_str(), actionStr, false, uidHex, nameOut, codeOut, 0, 0, reqAmount, "The chua duoc khoi tao du lieu offline");
     return;
   }
 
   if (action == OFFLINE_READ) {
-    publishOfflineResult(txId.c_str(), "READ", true, uidHex, nameOut, codeOut, before, before, 0, "Doc the offline thanh cong");
+    buildOfflineResult(txId.c_str(), "READ", true, uidHex, nameOut, codeOut, before, before, 0, "Doc the offline thanh cong");
     return;
   }
 
   // OFFLINE_PAY: ESP32 checks balance locally and deducts directly on card
   if (before < reqAmount) {
-    publishOfflineResult(txId.c_str(), "PAY", false, uidHex, nameOut, codeOut, before, before, reqAmount, "So du tren the khong du de thanh toan");
+    buildOfflineResult(txId.c_str(), "PAY", false, uidHex, nameOut, codeOut, before, before, reqAmount, "So du tren the khong du de thanh toan");
     return;
   }
 
   if (campusReader.MIFARE_Decrement(OFFLINE_BALANCE_BLOCK, reqAmount) != MFRC522::STATUS_OK) {
-    publishOfflineResult(txId.c_str(), "PAY", false, uidHex, nameOut, codeOut, before, before, reqAmount, "Lenh tru tien (Decrement) that bai");
+    buildOfflineResult(txId.c_str(), "PAY", false, uidHex, nameOut, codeOut, before, before, reqAmount, "Lenh tru tien (Decrement) that bai");
     return;
   }
 
   if (campusReader.MIFARE_Transfer(OFFLINE_BALANCE_BLOCK) != MFRC522::STATUS_OK) {
-    publishOfflineResult(txId.c_str(), "PAY", false, uidHex, nameOut, codeOut, before, before, reqAmount, "Luu giao dich (Transfer) chua xac nhan, hay doc lai the");
+    buildOfflineResult(txId.c_str(), "PAY", false, uidHex, nameOut, codeOut, before, before, reqAmount, "Luu giao dich (Transfer) chua xac nhan, hay doc lai the");
     return;
   }
 
   int32_t after = 0;
   if (!readOfflineBalance(after) || after != before - reqAmount) {
-    publishOfflineResult(txId.c_str(), "PAY", false, uidHex, nameOut, codeOut, before, after, reqAmount, "Chua xac nhan duoc so du sau khi tru");
+    buildOfflineResult(txId.c_str(), "PAY", false, uidHex, nameOut, codeOut, before, after, reqAmount, "Chua xac nhan duoc so du sau khi tru");
     return;
   }
 
-  publishOfflineResult(txId.c_str(), "PAY", true, uidHex, nameOut, codeOut, before, after, reqAmount, "Thanh toan offline tru truc tiep thanh cong");
+  buildOfflineResult(txId.c_str(), "PAY", true, uidHex, nameOut, codeOut, before, after, reqAmount, "Thanh toan offline tru truc tiep thanh cong");
 }
 
 void setup() {
@@ -413,15 +432,21 @@ void loop() {
     lastReaderReset = millis();
   }
   if (campusReader.PICC_IsNewCardPresent() && campusReader.PICC_ReadCardSerial()) {
+    processOfflineCard();
+    campusReader.PICC_HaltA();
+    campusReader.PCD_StopCrypto1();
+
     publishCampusTap(campusReader.uid.uidByte, campusReader.uid.size);
+    if (hasOfflineResult) {
+      publishCampusMqtt("/offline-result", offlineResultJson);
+      Serial.printf("OFFLINE_RESULT: %s\n", offlineResultJson);
+      hasOfflineResult = false;
+    }
     Serial.print("UID=");
     for (byte i = 0; i < campusReader.uid.size; i++) {
       Serial.printf("%02X", campusReader.uid.uidByte[i]);
     }
     Serial.println();
-    processOfflineCard();
-    campusReader.PICC_HaltA();
-    campusReader.PCD_StopCrypto1();
   }
   delay(30);
 }
