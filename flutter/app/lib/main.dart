@@ -10,6 +10,7 @@ import 'features/attendance.dart';
 import 'features/admin.dart';
 import 'features/admin_tools.dart';
 import 'features/simulation.dart';
+import 'features/offline_card_demo.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -453,6 +454,14 @@ class _CampusShellState extends State<CampusShell> {
           label: 'Bảng mô phỏng',
           icon: Icons.science_outlined,
           page: SimulationPage(api),
+        ),
+      if (api.has('PARKING_STAFF') ||
+          api.has('CANTEEN_STAFF') ||
+          api.has('LECTURER'))
+        (
+          label: 'Demo thẻ offline',
+          icon: Icons.contactless_outlined,
+          page: OfflineCardDemoPage(api),
         ),
       (
         label: 'Hồ sơ & bảo mật',

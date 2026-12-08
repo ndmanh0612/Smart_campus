@@ -19,6 +19,12 @@ function cameraOnLocalNetwork(address: string) {
         }));
 }
 
+let activeOfflinePublisher: ((payload: string) => boolean) | null = null;
+
+export function publishOfflineCardCommand(payload: string): boolean {
+    return activeOfflinePublisher ? activeOfflinePublisher(payload) : false;
+}
+
 export function startMqttBridge(env: NodeJS.ProcessEnv, apiOrigin: string) {
     if (!env.CAMPUS_MQTT_URL)
         return () => {};
@@ -65,8 +71,14 @@ export function startMqttBridge(env: NodeJS.ProcessEnv, apiOrigin: string) {
         syncing = true;
         void configuration().catch(() => {}).finally(() => { syncing = false; });
     }, 2000);
+    activeOfflinePublisher = (payload: string) => {
+        if (!client.connected)
+            return false;
+        client.publish(topic + '/offline-cmd', payload, { qos: 1 });
+        return true;
+    };
     client.on('connect', () => {
-        client.subscribe([topic + '/tap', topic + '/camera'], { qos: 1 }, error => {
+        client.subscribe([topic + '/tap', topic + '/camera', topic + '/offline-result'], { qos: 1 }, error => {
             console.log(error ? 'MQTT subscription failed' : 'MQTT device bridge connected');
         });
     });
@@ -76,7 +88,19 @@ export function startMqttBridge(env: NodeJS.ProcessEnv, apiOrigin: string) {
     let queue = Promise.resolve();
     let pending = 0;
     client.on('message', (name, payload, packet) => {
-        if (packet.retain || payload.length > 160)
+        if (packet.retain)
+            return;
+        if (name === topic + '/offline-result') {
+            if (payload.length > 600)
+                return;
+            try {
+                const parsed = JSON.parse(payload.toString());
+                void request('/device/offline-result', parsed).catch(err =>
+                    console.warn('Offline card result forward failed:', err.message));
+            } catch {}
+            return;
+        }
+        if (payload.length > 160)
             return;
         if (name === topic + '/camera') {
             const address = payload.toString();
@@ -120,5 +144,5 @@ export function startMqttBridge(env: NodeJS.ProcessEnv, apiOrigin: string) {
         }).catch(error => console.warn('MQTT tap failed: ' + error.message))
           .finally(() => { pending--; });
     });
-    return () => { clearInterval(sync); client.end(true); };
+    return () => { activeOfflinePublisher = null; clearInterval(sync); client.end(true); };
 }

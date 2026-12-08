@@ -12,6 +12,24 @@ MqttClient campusMqtt(campusMqttTls);
 unsigned long campusNextConnect = 0;
 unsigned long campusNextCamera = 0;
 
+void handleOfflineMqttCmd(const String& cmd);
+
+void onCampusMqttMessage(int messageSize) {
+  String topic = campusMqtt.messageTopic();
+  String payload;
+  payload.reserve(messageSize > 0 ? messageSize : 64);
+  while (campusMqtt.available()) {
+    char c = (char)campusMqtt.read();
+    if (payload.length() < 256) {
+      payload += c;
+    }
+  }
+  String offlineCmdTopic = String(MQTT_TOPIC) + "/offline-cmd";
+  if (topic == offlineCmdTopic) {
+    handleOfflineMqttCmd(payload);
+  }
+}
+
 void beginCampusMqtt() {
   timeval builtAt = { 1795091136, 0 };
   settimeofday(&builtAt, nullptr);
@@ -20,6 +38,7 @@ void beginCampusMqtt() {
   campusMqtt.setConnectionTimeout(3000);
   campusMqtt.setId(MQTT_CLIENT_ID);
   campusMqtt.setUsernamePassword(MQTT_USER, MQTT_PASSWORD);
+  campusMqtt.onMessage(onCampusMqttMessage);
   configTime(0, 0, "pool.ntp.org", "time.google.com");
 }
 
@@ -47,6 +66,8 @@ void pollCampusMqtt(bool cameraReady) {
     campusNextConnect = now + 5000;
     if (!campusMqtt.connect(MQTT_HOST, MQTT_PORT)) { Serial.printf("MQTT connect error=%d\n", campusMqtt.connectError()); return; }
     Serial.println("MQTT connected");
+    String offlineCmdTopic = String(MQTT_TOPIC) + "/offline-cmd";
+    campusMqtt.subscribe(offlineCmdTopic, 1);
     campusNextCamera = now;
   }
   campusMqtt.poll();

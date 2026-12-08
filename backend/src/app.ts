@@ -13,14 +13,41 @@ import * as attendance from './attendance.ts';
 import { normalizePlate } from './providers.ts';
 import { mountFacePilot } from './face-pilot.ts';
 import { enrollFaceReal, identifyFaceReal, detectFaceReal, removeFaceProfileFiles } from './face-service.ts';
+import { publishOfflineCardCommand } from './mqtt-bridge.ts';
 type Context = {
     db: Db;
     a: Actor;
     req: Request;
 };
 type RouteFn = (c: Context) => Promise<unknown>;
+type OfflineCardResult = {
+    txId: string;
+    action: 'READ' | 'WRITE' | 'PAY';
+    ok: boolean;
+    uid: string;
+    name: string;
+    studentCode: string;
+    balanceBefore: number;
+    balanceAfter: number;
+    amount: number;
+    message: string;
+    receivedAt: string;
+};
+type OfflinePendingCmd = {
+    txId: string;
+    action: 'WRITE' | 'PAY';
+    name?: string;
+    studentCode?: string;
+    amount: number;
+    armedAt: string;
+    expiresAt: string;
+};
 const parkingRoles = ['ADMIN', 'PARKING_STAFF'], canteenRoles = ['ADMIN', 'CANTEEN_STAFF'], lecturerRoles = ['ADMIN', 'LECTURER'];
+const offlineDemoRoles = ['ADMIN', 'PARKING_STAFF', 'CANTEEN_STAFF', 'LECTURER'];
 let latestTappedCard: { uid: string; tappedAt: string; deviceId?: string } | null = null;
+let offlineCardLatest: OfflineCardResult | null = null;
+const offlineCardHistory: OfflineCardResult[] = [];
+let offlinePendingCmd: OfflinePendingCmd | null = null;
 export function createCampusApp(pool: Pool, cfg: CampusConfig) {
     const app = express();
     app.disable('x-powered-by');
@@ -128,7 +155,7 @@ export function createCampusApp(pool: Pool, cfg: CampusConfig) {
     function deviceRoute(path: string, fn: (db: Db, d: Record<string, any>, req: Request) => Promise<unknown>, method: 'get' | 'post' = 'post') {
         app[method]('/api/v1' + path, handler(async (req, res) => {
             const d = await transaction(pool, db => devices.deviceAuth(db, req.get('Authorization') ?? ''));
-            if (path !== '/device/raw-tap') {
+            if (path !== '/device/raw-tap' && path !== '/device/offline-result') {
                 await rateLimit(pool, 'device:' + d.id, 600);
             }
             if (method === 'get') {
@@ -159,6 +186,32 @@ export function createCampusApp(pool: Pool, cfg: CampusConfig) {
         latestTappedCard = { uid, tappedAt: new Date().toISOString(), deviceId: d.id };
         return { received: true, uid };
     });
+    deviceRoute('/device/offline-result', async (_db, _d, req) => {
+        const b = (req.body ?? {}) as Record<string, unknown>;
+        const actionRaw = String(b.action ?? 'READ').toUpperCase();
+        const action: 'READ' | 'WRITE' | 'PAY' = actionRaw === 'WRITE' ? 'WRITE' : actionRaw === 'PAY' ? 'PAY' : 'READ';
+        const result: OfflineCardResult = {
+            txId: String(b.txId ?? ''),
+            action,
+            ok: Boolean(b.ok),
+            uid: String(b.uid ?? '').toUpperCase(),
+            name: String(b.name ?? ''),
+            studentCode: String(b.studentCode ?? ''),
+            balanceBefore: Number(b.balanceBefore ?? 0),
+            balanceAfter: Number(b.balanceAfter ?? 0),
+            amount: Number(b.amount ?? 0),
+            message: String(b.message ?? ''),
+            receivedAt: new Date().toISOString(),
+        };
+        offlineCardLatest = result;
+        offlineCardHistory.unshift(result);
+        if (offlineCardHistory.length > 30)
+            offlineCardHistory.length = 30;
+        if (offlinePendingCmd && (action !== 'READ' || (result.txId && result.txId === offlinePendingCmd.txId))) {
+            offlinePendingCmd = null;
+        }
+        return { received: true };
+    });
     deviceRoute('/device/actions/:id', (db, d, req) => devices.deviceAction(db, d, uuid(req.params.id)), 'get');
     app.use('/api/v1', (req, res, next) => { void (async () => {
         const a = await actorForToken(pool, req.get('Authorization') ?? '');
@@ -166,6 +219,7 @@ export function createCampusApp(pool: Pool, cfg: CampusConfig) {
         const isRealtimeStreamOrPoll = req.path.startsWith('/face/detect') ||
             req.path.startsWith('/camera/capture') ||
             req.path.startsWith('/admin/latest-tapped-card') ||
+            req.path.startsWith('/offline-card/status') ||
             req.path.startsWith('/simulator/events') ||
             req.path.startsWith('/simulator/status');
         if (!isRealtimeStreamOrPoll) {
@@ -738,6 +792,64 @@ function registerAdmin(read: Read, write: Write, cfg: CampusConfig) {
         const uid = str(b.uid, 20).toUpperCase();
         latestTappedCard = { uid, tappedAt: new Date().toISOString() };
         return { tapped: true, uid };
+    });
+    read('/offline-card/status', offlineDemoRoles, async () => {
+        if (offlinePendingCmd && new Date(offlinePendingCmd.expiresAt).getTime() <= Date.now()) {
+            offlinePendingCmd = null;
+        }
+        return {
+            latest: offlineCardLatest,
+            history: offlineCardHistory,
+            pendingCmd: offlinePendingCmd,
+        };
+    });
+    write('/offline-card/write', offlineDemoRoles, async ({ req }) => {
+        const b = fields(req.body, ['name', 'studentCode', 'points']);
+        const name = str(b.name, 31, 1).replace(/\|/g, ' ').trim();
+        const studentCode = str(b.studentCode, 15, 1).replace(/\|/g, ' ').trim();
+        const pts = integer(b.points, 0, 2000000000);
+        const txId = randomUUID().replace(/-/g, '').slice(0, 12);
+        const sent = publishOfflineCardCommand(`WRITE|${txId}|${name}|${studentCode}|${pts}`);
+        if (!sent)
+            reject(503, 'MQTT_OFFLINE', 'MQTT Bridge chưa kết nối tới thiết bị ESP32.');
+        const now = Date.now();
+        offlinePendingCmd = {
+            txId,
+            action: 'WRITE',
+            name,
+            studentCode,
+            amount: pts,
+            armedAt: new Date(now).toISOString(),
+            expiresAt: new Date(now + 45000).toISOString(),
+        };
+        return { armed: true, pendingCmd: offlinePendingCmd };
+    });
+    write('/offline-card/pay', offlineDemoRoles, async ({ req }) => {
+        const b = fields(req.body, ['amount']);
+        const amount = integer(b.amount, 1, 2000000000);
+        const txId = randomUUID().replace(/-/g, '').slice(0, 12);
+        const sent = publishOfflineCardCommand(`PAY|${txId}|${amount}`);
+        if (!sent)
+            reject(503, 'MQTT_OFFLINE', 'MQTT Bridge chưa kết nối tới thiết bị ESP32.');
+        const now = Date.now();
+        offlinePendingCmd = {
+            txId,
+            action: 'PAY',
+            amount,
+            armedAt: new Date(now).toISOString(),
+            expiresAt: new Date(now + 45000).toISOString(),
+        };
+        return { armed: true, pendingCmd: offlinePendingCmd };
+    });
+    write('/offline-card/cancel', offlineDemoRoles, async () => {
+        publishOfflineCardCommand('CANCEL');
+        offlinePendingCmd = null;
+        return { cancelled: true };
+    });
+    write('/offline-card/clear', offlineDemoRoles, async () => {
+        offlineCardLatest = null;
+        offlineCardHistory.length = 0;
+        return { cleared: true };
     });
     read('/admin/rfid-cards', ['ADMIN'], async ({ db }) => (await db.query('SELECT c.id,c.student_id,c.status,c.expires_at,s.student_code,u.name AS student_name FROM rfid_cards c JOIN students s ON s.id=c.student_id JOIN users u ON u.id=s.user_id ORDER BY c.created_at DESC LIMIT 100')).rows);
     read('/admin/settings', ['ADMIN'], async ({ db }) => ({ settings: (await db.query('SELECT * FROM system_settings')).rows, conversion: (await db.query('SELECT * FROM point_conversion_policies WHERE active')).rows[0] }));
