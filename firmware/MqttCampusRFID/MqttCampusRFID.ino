@@ -15,8 +15,8 @@ bool campusCameraReady = false;
 // ===========================
 // Enter your WiFi credentials
 // ===========================
-const char *ssid = "Tang 5 505";
-const char *password = "20032003";
+const char *ssid = "MiPi";
+const char *password = "88888888";
 
 // ===========================
 // Offline MIFARE Classic 1K Wallet Layout
