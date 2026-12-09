@@ -257,17 +257,6 @@ void processOfflineCard() {
       buildOfflineResult(txId.c_str(), "WRITE", false, uidHex, "", "", 0, 0, reqAmount, err);
       return;
     }
-    char existingCode[17] = {0};
-    if (readBlockText(OFFLINE_MSSV_BLOCK, existingCode, 16)) {
-      String existingStr = String(existingCode);
-      existingStr.trim();
-      if (existingStr.length() > 0 && !existingStr.equalsIgnoreCase(reqCode)) {
-        char err[96];
-        snprintf(err, sizeof(err), "The UID %s da co MSSV %s! Hay dung the khac.", uidHex, existingStr.c_str());
-        buildOfflineResult(txId.c_str(), "WRITE", false, uidHex, "", existingStr.c_str(), 0, 0, reqAmount, err);
-        return;
-      }
-    }
     if (!writeBlockText(OFFLINE_MSSV_BLOCK, reqCode.c_str(), 0)) {
       buildOfflineResult(txId.c_str(), "WRITE", false, uidHex, reqName.c_str(), "", 0, 0, reqAmount, "Ghi MSSV vao Sector 2 that bai");
       return;

@@ -276,7 +276,7 @@ class _OfflineCardDemoPageState extends State<OfflineCardDemoPage> {
                           .toList(),
                     ),
                     const Text(
-                      'Lưu ý: Tên sinh viên có thể giống nhau, nhưng MSSV và UID thẻ phải khác nhau khi ghi.',
+                      'Lưu ý: Tên có thể giống nhau, MSSV không trùng giữa 2 thẻ khác nhau (có thể ghi đè MSSV mới lên cùng thẻ để test).',
                       style: TextStyle(color: Color(0xff64748b), fontSize: 12),
                     ),
                     const SizedBox(height: 12),
