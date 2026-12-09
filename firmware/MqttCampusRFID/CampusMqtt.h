@@ -36,6 +36,7 @@ void beginCampusMqtt() {
   campusMqttTls.setCACert(MQTT_ROOT_CA);
   campusMqttTls.setHandshakeTimeout(5);
   campusMqtt.setConnectionTimeout(3000);
+  campusMqtt.setKeepAliveInterval(15 * 1000L);
   campusMqtt.setId(MQTT_CLIENT_ID);
   campusMqtt.setUsernamePassword(MQTT_USER, MQTT_PASSWORD);
   campusMqtt.onMessage(onCampusMqttMessage);
@@ -68,6 +69,7 @@ void pollCampusMqtt(bool cameraReady) {
     Serial.println("MQTT connected");
     String offlineCmdTopic = String(MQTT_TOPIC) + "/offline-cmd";
     campusMqtt.subscribe(offlineCmdTopic, 1);
+    Serial.printf("MQTT subscribed: %s\n", offlineCmdTopic.c_str());
     campusNextCamera = now;
   }
   campusMqtt.poll();

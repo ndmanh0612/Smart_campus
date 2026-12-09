@@ -43,6 +43,8 @@ String pendingStudentCode = "";
 String pendingLockedUid = "";
 int32_t pendingAmount = 0;
 unsigned long pendingOfflineExpiresAt = 0;
+String lastTapUidHex = "";
+unsigned long lastTapAt = 0;
 
 void startCameraServer();
 void setupLedFlash();
@@ -125,7 +127,8 @@ void handleOfflineMqttCmd(const String& cmd) {
     }
     if (pendingAmount < 0) pendingAmount = 0;
     pendingOfflineAction = OFFLINE_WRITE;
-    pendingOfflineExpiresAt = millis() + 45000UL;
+    pendingOfflineExpiresAt = millis() + 90000UL;
+    lastTapUidHex = "";
   } else if (verb == "PAY") {
     int p2 = cmd.indexOf('|', p1 + 1);
     if (p2 < 0) return;
@@ -133,11 +136,13 @@ void handleOfflineMqttCmd(const String& cmd) {
     pendingAmount = cmd.substring(p2 + 1).toInt();
     if (pendingAmount <= 0) return;
     pendingOfflineAction = OFFLINE_PAY;
-    pendingOfflineExpiresAt = millis() + 45000UL;
+    pendingOfflineExpiresAt = millis() + 90000UL;
+    lastTapUidHex = "";
   } else if (verb == "READ") {
     pendingTxId = cmd.substring(p1 + 1);
     pendingOfflineAction = OFFLINE_READ;
-    pendingOfflineExpiresAt = millis() + 45000UL;
+    pendingOfflineExpiresAt = millis() + 90000UL;
+    lastTapUidHex = "";
   }
 }
 
@@ -473,6 +478,18 @@ void loop() {
     lastReaderReset = millis();
   }
   if (campusReader.PICC_IsNewCardPresent() && campusReader.PICC_ReadCardSerial()) {
+    char uidHex[24] = {0};
+    formatUidHex(campusReader.uid.uidByte, campusReader.uid.size, uidHex, sizeof(uidHex));
+    unsigned long nowMs = millis();
+    if (lastTapUidHex == uidHex && (nowMs - lastTapAt) < 1500UL) {
+      campusReader.PICC_HaltA();
+      campusReader.PCD_StopCrypto1();
+      delay(30);
+      return;
+    }
+    lastTapUidHex = uidHex;
+    lastTapAt = nowMs;
+
     processOfflineCard();
     campusReader.PICC_HaltA();
     campusReader.PCD_StopCrypto1();
@@ -483,11 +500,7 @@ void loop() {
       Serial.printf("OFFLINE_RESULT: %s\n", offlineResultJson);
       hasOfflineResult = false;
     }
-    Serial.print("UID=");
-    for (byte i = 0; i < campusReader.uid.size; i++) {
-      Serial.printf("%02X", campusReader.uid.uidByte[i]);
-    }
-    Serial.println();
+    Serial.printf("UID=%s\n", uidHex);
   }
   delay(30);
 }
