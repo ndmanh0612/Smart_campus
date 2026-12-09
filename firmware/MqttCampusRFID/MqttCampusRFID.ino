@@ -461,10 +461,13 @@ void loop() {
     Serial.println(WiFi.localIP());
   }
   pollCampusMqtt(serverStarted);
-  static unsigned long lastReaderReset = 0;
-  if (millis() - lastReaderReset >= 5000) {
-    campusReader.PCD_Init();
-    lastReaderReset = millis();
+  static unsigned long lastReaderCheck = 0;
+  if (millis() - lastReaderCheck >= 5000) {
+    byte ver = campusReader.PCD_ReadRegister(MFRC522::VersionReg);
+    if (ver == 0x00 || ver == 0xFF) {
+      campusReader.PCD_Init();
+    }
+    lastReaderCheck = millis();
   }
   if (campusReader.PICC_IsNewCardPresent() && campusReader.PICC_ReadCardSerial()) {
     char uidHex[24] = {0};
@@ -473,7 +476,7 @@ void loop() {
     if (lastTapUidHex == uidHex && (nowMs - lastTapAt) < 1500UL) {
       campusReader.PICC_HaltA();
       campusReader.PCD_StopCrypto1();
-      delay(30);
+      delay(5);
       return;
     }
     lastTapUidHex = uidHex;
@@ -483,13 +486,13 @@ void loop() {
     campusReader.PICC_HaltA();
     campusReader.PCD_StopCrypto1();
 
-    publishCampusTap(campusReader.uid.uidByte, campusReader.uid.size);
     if (hasOfflineResult) {
-      publishCampusMqtt("/offline-result", offlineResultJson);
+      publishCampusMqtt("/offline-result", offlineResultJson, 0);
       Serial.printf("OFFLINE_RESULT: %s\n", offlineResultJson);
       hasOfflineResult = false;
     }
+    publishCampusTap(campusReader.uid.uidByte, campusReader.uid.size);
     Serial.printf("UID=%s\n", uidHex);
   }
-  delay(30);
+  delay(5);
 }

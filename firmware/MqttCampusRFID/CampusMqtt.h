@@ -43,10 +43,10 @@ void beginCampusMqtt() {
   configTime(0, 0, "pool.ntp.org", "time.google.com");
 }
 
-bool publishCampusMqtt(const char* suffix, const char* payload) {
+bool publishCampusMqtt(const char* suffix, const char* payload, int qos = 0) {
   if (!campusMqtt.connected()) return false;
   String topic = String(MQTT_TOPIC) + suffix;
-  if (!campusMqtt.beginMessage(topic, strlen(payload), false, 1)) return false;
+  if (!campusMqtt.beginMessage(topic, strlen(payload), false, qos)) return false;
   campusMqtt.print(payload);
   return campusMqtt.endMessage() == 1;
 }

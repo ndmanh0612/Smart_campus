@@ -74,7 +74,7 @@ export function startMqttBridge(env: NodeJS.ProcessEnv, apiOrigin: string) {
     activeOfflinePublisher = (payload: string) => {
         if (!client.connected)
             return false;
-        client.publish(topic + '/offline-cmd', payload, { qos: 1 });
+        client.publish(topic + '/offline-cmd', payload, { qos: 0 });
         return true;
     };
     client.on('connect', () => {

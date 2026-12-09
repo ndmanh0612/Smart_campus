@@ -212,7 +212,8 @@ export function createCampusApp(pool: Pool, cfg: CampusConfig) {
         latestTappedCard = { uid, tappedAt: new Date().toISOString(), deviceId: d.id };
         return { received: true, uid };
     });
-    deviceRoute('/device/offline-result', async (_db, _d, req) => {
+    app.post('/api/v1/device/offline-result', handler(async (req, res) => {
+        await transaction(pool, db => devices.deviceAuth(db, req.get('Authorization') ?? ''));
         const b = (req.body ?? {}) as Record<string, unknown>;
         const actionRaw = String(b.action ?? 'READ').toUpperCase();
         const action: 'READ' | 'WRITE' | 'PAY' = actionRaw === 'WRITE' ? 'WRITE' : actionRaw === 'PAY' ? 'PAY' : 'READ';
@@ -246,8 +247,8 @@ export function createCampusApp(pool: Pool, cfg: CampusConfig) {
         if (offlinePendingCmd && (action !== 'READ' || (result.txId && result.txId === offlinePendingCmd.txId))) {
             offlinePendingCmd = null;
         }
-        return { received: true };
-    });
+        send(res, { data: { received: true } });
+    }));
     deviceRoute('/device/actions/:id', (db, d, req) => devices.deviceAction(db, d, uuid(req.params.id)), 'get');
     app.use('/api/v1', (req, res, next) => { void (async () => {
         const a = await actorForToken(pool, req.get('Authorization') ?? '');

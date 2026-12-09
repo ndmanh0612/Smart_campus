@@ -19,6 +19,7 @@ class _OfflineCardDemoPageState extends State<OfflineCardDemoPage> {
 
   Timer? _pollTimer;
   bool _busy = false;
+  bool _fetching = false;
   Map<String, dynamic>? _latest;
   List<Map<String, dynamic>> _history = [];
   Map<String, dynamic>? _pendingCmd;
@@ -28,7 +29,7 @@ class _OfflineCardDemoPageState extends State<OfflineCardDemoPage> {
     super.initState();
     unawaited(_fetchStatus());
     _pollTimer = Timer.periodic(
-      const Duration(milliseconds: 500),
+      const Duration(milliseconds: 300),
       (_) => unawaited(_fetchStatus()),
     );
   }
@@ -44,6 +45,8 @@ class _OfflineCardDemoPageState extends State<OfflineCardDemoPage> {
   }
 
   Future<void> _fetchStatus() async {
+    if (_fetching) return;
+    _fetching = true;
     try {
       final data = await widget.api.request('/offline-card/status');
       if (!mounted || data is! Map) return;
@@ -59,7 +62,10 @@ class _OfflineCardDemoPageState extends State<OfflineCardDemoPage> {
             .map((e) => Map<String, dynamic>.from(e))
             .toList();
       });
-    } catch (_) {}
+    } catch (_) {
+    } finally {
+      _fetching = false;
+    }
   }
 
   Future<void> _armWrite() async {
