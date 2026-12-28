@@ -5,6 +5,7 @@ constexpr char MQTT_CLIENT_ID[] = "smart-campus-esp32-01";
 constexpr char MQTT_TOPIC[] = "device/esp32_01";
 constexpr char MQTT_USER[] = "esp32_device01";
 constexpr char MQTT_PASSWORD[] = "YOUR_MQTT_PASSWORD";
+constexpr char CARD_MASTER_SECRET[] = "CHANGE_ME_MASTER_SECRET";
 constexpr char MQTT_ROOT_CA[] = R"PEM(-----BEGIN CERTIFICATE-----
 MIIFazCCA1OgAwIBAgIRAIIQz7DSQONZRGPgu2OCiwAwDQYJKoZIhvcNAQELBQAwTzELMAkG
 A1UEBhMCVVMxKTAnBgNVBAoTIEludGVybmV0IFNlY3VyaXR5IFJlc2VhcmNoIEdyb3VwMRUw
@@ -30,3 +31,4 @@ OoJwTdwJx4nLCgdNbOhdjsnvzqvHu7UrTkXWStAmzOVyyghqpZXjFaH3pO3JLF+l+/+sKAIu
 vtd7u+Nxe5AW0wdeRlN8NwdCjNPElpzVmbUq4JUagEiuTDkHzsxHpFKVK7q4+63SM1N95R1N
 -----END CERTIFICATE-----
 )PEM";
+

@@ -22,8 +22,9 @@ type Context = {
 type RouteFn = (c: Context) => Promise<unknown>;
 type OfflineCardResult = {
     txId: string;
-    action: 'READ' | 'WRITE' | 'PAY';
+    action: 'READ' | 'WRITE' | 'PAY' | 'RESET';
     ok: boolean;
+    locked?: boolean;
     uid: string;
     name: string;
     studentCode: string;
@@ -35,7 +36,7 @@ type OfflineCardResult = {
 };
 type OfflinePendingCmd = {
     txId: string;
-    action: 'READ' | 'WRITE' | 'PAY';
+    action: 'READ' | 'WRITE' | 'PAY' | 'RESET';
     name?: string;
     studentCode?: string;
     amount: number;
@@ -216,11 +217,12 @@ export function createCampusApp(pool: Pool, cfg: CampusConfig) {
         await transaction(pool, db => devices.deviceAuth(db, req.get('Authorization') ?? ''));
         const b = (req.body ?? {}) as Record<string, unknown>;
         const actionRaw = String(b.action ?? 'READ').toUpperCase();
-        const action: 'READ' | 'WRITE' | 'PAY' = actionRaw === 'WRITE' ? 'WRITE' : actionRaw === 'PAY' ? 'PAY' : 'READ';
+        const action: 'READ' | 'WRITE' | 'PAY' | 'RESET' = actionRaw === 'WRITE' ? 'WRITE' : actionRaw === 'PAY' ? 'PAY' : actionRaw === 'RESET' ? 'RESET' : 'READ';
         const result: OfflineCardResult = {
             txId: String(b.txId ?? ''),
             action,
             ok: Boolean(b.ok),
+            locked: Boolean(b.locked),
             uid: String(b.uid ?? '').toUpperCase(),
             name: String(b.name ?? ''),
             studentCode: String(b.studentCode ?? ''),
@@ -234,7 +236,10 @@ export function createCampusApp(pool: Pool, cfg: CampusConfig) {
         offlineCardHistory.unshift(result);
         if (offlineCardHistory.length > 30)
             offlineCardHistory.length = 30;
-        if (result.ok && result.uid && (action === 'WRITE' || action === 'PAY') && result.studentCode) {
+        if (result.ok && result.uid && action === 'RESET') {
+            offlineCardRegistry.delete(result.uid);
+            saveOfflineCardRegistry();
+        } else if (result.ok && result.uid && (action === 'WRITE' || action === 'PAY') && result.studentCode) {
             offlineCardRegistry.set(result.uid, {
                 uid: result.uid,
                 studentCode: result.studentCode,
@@ -877,6 +882,21 @@ function registerAdmin(read: Read, write: Write, cfg: CampusConfig) {
         offlinePendingCmd = {
             txId,
             action: 'READ',
+            amount: 0,
+            armedAt: new Date(now).toISOString(),
+            expiresAt: new Date(now + 45000).toISOString(),
+        };
+        return { armed: true, pendingCmd: offlinePendingCmd };
+    });
+    write('/offline-card/reset', offlineDemoRoles, async () => {
+        const txId = randomUUID().replace(/-/g, '').slice(0, 12);
+        const sent = publishOfflineCardCommand(`RESET|${txId}`);
+        if (!sent)
+            reject(503, 'MQTT_OFFLINE', 'MQTT Bridge chưa kết nối tới thiết bị ESP32.');
+        const now = Date.now();
+        offlinePendingCmd = {
+            txId,
+            action: 'RESET',
             amount: 0,
             armedAt: new Date(now).toISOString(),
             expiresAt: new Date(now + 45000).toISOString(),

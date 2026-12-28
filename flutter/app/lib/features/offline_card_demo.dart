@@ -157,6 +157,28 @@ class _OfflineCardDemoPageState extends State<OfflineCardDemoPage> {
     }
   }
 
+  Future<void> _armReset() async {
+    setState(() => _busy = true);
+    try {
+      await widget.api.request('/offline-card/reset', method: 'POST', body: {});
+      await _fetchStatus();
+      if (mounted) {
+        success(
+          context,
+          'Đã bật chế độ mở khóa! Chạm thẻ vào ESP32 để xác thực Key B và reset về mặc định.',
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Lỗi: $e'), backgroundColor: Colors.red),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   Future<void> _cancelPending() async {
     await widget.api.request('/offline-card/cancel', method: 'POST', body: {});
     await _fetchStatus();
@@ -173,6 +195,8 @@ class _OfflineCardDemoPageState extends State<OfflineCardDemoPage> {
         return 'Ghi thẻ';
       case 'PAY':
         return 'Thanh toán';
+      case 'RESET':
+        return 'Mở khóa / Reset';
       default:
         return 'Đọc thẻ';
     }
@@ -190,7 +214,28 @@ class _OfflineCardDemoPageState extends State<OfflineCardDemoPage> {
         children: [
           const SectionTitle(
             'Demo thẻ RFID Offline (Lưu trực tiếp trên thẻ)',
-            'ESP32 tự đọc/ghi Tên, MSSV và kiểm tra & trừ Point trực tiếp trên Value Block của thẻ MIFARE Classic 1K. Không ảnh hưởng dữ liệu ví trên máy chủ.',
+            'ESP32 tự đọc/ghi Tên, MSSV và kiểm tra & trừ Point trực tiếp trên Value Block của thẻ MIFARE Classic 1K. Bảo mật bằng Key A/B riêng theo UID (SHA-256) và Access Bits.',
+          ),
+          Container(
+            padding: const EdgeInsets.all(14),
+            margin: const EdgeInsets.only(bottom: 18),
+            decoration: BoxDecoration(
+              color: const Color(0xfff0fdfa),
+              border: Border.all(color: const Color(0xff5eead4)),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: const Row(
+              children: [
+                Icon(Icons.verified_user_outlined, color: Color(0xff0f766e)),
+                SizedBox(width: 12),
+                Expanded(
+                  child: Text(
+                    'Bảo mật phần cứng MIFARE Classic 1K: Khi ghi thẻ, ESP32 tự tính Key A & Key B riêng theo UID thẻ (SHA-256 + Master Secret) và khóa Access Bits Sector 1 & 2. Chỉ hệ thống có Key B mới có quyền ghi/nạp/xóa thẻ; thiết bị ngoài hoặc app NFC dùng key mặc định sẽ bị từ chối.',
+                    style: TextStyle(fontSize: 13, color: Color(0xff134e4a)),
+                  ),
+                ),
+              ],
+            ),
           ),
           if (pending != null) ...[
             Container(
@@ -210,10 +255,12 @@ class _OfflineCardDemoPageState extends State<OfflineCardDemoPage> {
                   const SizedBox(width: 14),
                   Expanded(
                     child: Text(
-                      pending['action'] == 'WRITE'
-                          ? 'ĐANG CHỜ CHẠM THẺ ĐỂ GHI: ${pending['name']} (${pending['studentCode']}) — ${pointText(pending['amount'])}'
+                          pending['action'] == 'WRITE'
+                          ? 'ĐANG CHỜ CHẠM THẺ ĐỂ GHI & KHÓA BẢO MẬT: ${pending['name']} (${pending['studentCode']}) — ${pointText(pending['amount'])}'
                           : pending['action'] == 'READ'
                           ? 'ĐANG CHỜ CHẠM THẺ ĐỂ ĐỌC DỮ LIỆU TRONG THẺ (Chỉ đọc chip MIFARE 1K)'
+                          : pending['action'] == 'RESET'
+                          ? 'ĐANG CHỜ CHẠM THẺ ĐỂ MỞ KHÓA KEY B & XÓA TRẮNG VỀ MẶC ĐỊNH'
                           : 'ĐANG CHỜ CHẠM THẺ ĐỂ THANH TOÁN OFFLINE: Trừ ${pointText(pending['amount'])} trực tiếp trên thẻ',
                       style: const TextStyle(
                         fontWeight: FontWeight.w700,
@@ -375,6 +422,11 @@ class _OfflineCardDemoPageState extends State<OfflineCardDemoPage> {
                       icon: const Icon(Icons.nfc),
                       label: const Text('Đọc thẻ (Chỉ đọc dữ liệu trong thẻ)'),
                     ),
+                    OutlinedButton.icon(
+                      onPressed: _busy ? null : _armReset,
+                      icon: const Icon(Icons.lock_open_outlined),
+                      label: const Text('Mở khóa / Reset thẻ về mặc định'),
+                    ),
                     const Text(
                       'Chỉ đọc trực tiếp các block lưu trên chip thẻ MIFARE 1K (UID, Block 4, Block 5-6, Block 8), không lấy từ máy chủ.',
                       style: TextStyle(color: Color(0xff64748b), fontSize: 13),
@@ -463,6 +515,13 @@ class _OfflineCardDemoPageState extends State<OfflineCardDemoPage> {
                             'Block 4 • Point trong thẻ',
                             pointText(latest['balanceAfter']),
                             highlight: true,
+                          ),
+                          _infoTile(
+                            'Trạng thái bảo mật',
+                            latest['locked'] == true
+                                ? 'Đã khóa Key A/B (Theo UID)'
+                                : 'Chưa khóa (Key mặc định)',
+                            highlight: latest['locked'] == true,
                           ),
                         ],
                       ),
